@@ -1,0 +1,87 @@
+name: Validate static site package
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Build deployment directory
+        run: node scripts/build-static.mjs
+      - name: Check essential files and local HTML/CSS references
+        run: |
+          node --input-type=module <<'NODE'
+          import { access, readFile, readdir } from "node:fs/promises";
+          import { extname, join, relative, resolve } from "node:path";
+          import { pathToFileURL } from "node:url";
+
+          const root = resolve("dist");
+          const required = ["index.html", "styles.css", "sw.js", "manifest.webmanifest", "404.html"];
+          for (const file of required) {
+            await access(join(root, file));
+          }
+
+          async function walk(directory) {
+            const found = [];
+            for (const entry of await readdir(directory, { withFileTypes: true })) {
+              const path = join(directory, entry.name);
+              if (entry.isDirectory()) found.push(...await walk(path));
+              else found.push(path);
+            }
+            return found;
+          }
+
+          const files = await walk(root);
+          const failures = [];
+          const localReference = (reference, baseFile) => {
+            if (/^(?:[a-z]+:|\/\/|#)/i.test(reference)) return;
+            let resolvedUrl;
+            try {
+              resolvedUrl = new URL(reference, pathToFileURL(baseFile));
+            } catch {
+              return;
+            }
+            if (resolvedUrl.protocol !== "file:") return;
+            let target = decodeURIComponent(resolvedUrl.pathname);
+            if (target.endsWith("/")) target += "index.html";
+            if (target === root || target === root + "/") target = join(root, "index.html");
+            if (!target.startsWith(root + "/") && target !== join(root, "index.html")) return;
+            return target;
+          };
+
+          for (const file of files) {
+            const extension = extname(file).toLowerCase();
+            if (extension !== ".html" && extension !== ".css") continue;
+            const source = await readFile(file, "utf8");
+            const references = extension === ".html"
+              ? [...source.matchAll(/(?:src|href)=["']([^"']+)["']/gi)].map(match => match[1])
+              : [...source.matchAll(/url\(\s*["']?([^"')]+)["']?\s*\)/gi)].map(match => match[1]);
+
+            for (const reference of references) {
+              const target = localReference(reference, file);
+              if (!target) continue;
+              try {
+                await access(target);
+              } catch {
+                failures.push(relative(root, file) + " -> " + reference);
+              }
+            }
+          }
+
+          if (failures.length) {
+            console.error("Missing local assets:");
+            for (const failure of failures) console.error(" - " + failure);
+            process.exit(1);
+          }
+          console.log("Static package is complete; required files and local HTML/CSS references are present.");
+          NODE
