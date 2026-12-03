@@ -57,6 +57,12 @@ self.addEventListener("fetch", (event) => {
       if (response.status >= 500) {
         const cached = await cache.match(request) || (isNavigation && url.href === ROOT_URL ? await cache.match(ROOT_URL) : undefined);
         if (cached) return cached;
+        if (isNavigation) {
+          return new Response(OFFLINE_HTML, {
+            status: 503,
+            headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" }
+          });
+        }
       }
       return response;
     } catch {
